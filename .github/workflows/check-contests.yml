@@ -43,13 +43,13 @@ jobs:
         if: github.event_name == 'schedule'
         env:
           SLACK_WORKFLOW_WEBHOOK_URL: ${{ secrets.SLACK_WORKFLOW_WEBHOOK_URL }}
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_PROD_CHANNEL_ID }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_TEST_CHANNEL_ID }}
         run: python scripts/check_contests.py
 
       - name: Send test Slack notification
         if: github.event_name == 'workflow_dispatch'
         env:
           SLACK_WORKFLOW_WEBHOOK_URL: ${{ secrets.SLACK_WORKFLOW_WEBHOOK_URL }}
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_TEST_CHANNEL_ID }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_PROD_CHANNEL_ID }}
           FORCE_NEXT_CONTEST: ${{ inputs.force_next_contest }}
         run: python scripts/check_contests.py
