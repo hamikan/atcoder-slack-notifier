@@ -1,7 +1,8 @@
 import json
 import os
+import subprocess
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -17,8 +18,6 @@ CALENDARS = {
     "ABC": "c_4307021e14d8a33ec83629bc51d69131c06318bb4d5fdc96083ed1681f0a0ed6@group.calendar.google.com",
     "ARC": "c_94bb06fbb40066133ef99d54648bf23b2811077cf541a4dc2d2eb1b8252e66fa@group.calendar.google.com",
 }
-
-EARLY_THRESHOLD_HOUR = 13
 
 NORMAL_WEEKDAYS = {
     "ABC": 5,
@@ -141,21 +140,12 @@ def get_next_contest(
             for contest in contests
             if now < contest.start
         ]
-    elif now.hour < 12:
-        candidates = [
-            contest
-            for contest in contests
-            if contest.start.date() == now.date()
-            and now < contest.start
-            and contest.start.hour < EARLY_THRESHOLD_HOUR
-        ]
     else:
         candidates = [
             contest
             for contest in contests
             if contest.start.date() == now.date()
             and now < contest.start
-            and contest.start.hour >= EARLY_THRESHOLD_HOUR
         ]
 
     if not candidates:
@@ -276,12 +266,61 @@ def send_slack_notification(contest: Contest) -> None:
         print(response.read().decode())
 
 
+def set_last_notified_date(value: str) -> None:
+    subprocess.run(
+        [
+            "gh", "variable", "set",
+            os.environ["NOTIFIED_DATE_VARIABLE"],
+            "--repo", os.environ["GITHUB_REPOSITORY"],
+            "--body", value,
+        ],
+        check=True,
+        timeout=20,
+    )
+
+
 def main() -> None:
+    mode = os.environ["NOTIFICATION_MODE"]
+
+    if mode not in {"scheduled", "test"}:
+        raise ValueError(f"Unknown notification mode: {mode}")
+
     now = datetime.now(JST)
-    force_next_contest = os.environ.get("FORCE_NEXT_CONTEST") == "true"
+    today = now.date().isoformat()
+
+    check_notified_today = (
+        mode == "scheduled"
+        or os.environ.get("CHECK_NOTIFIED_TODAY", "false").lower() == "true"
+    )
+
+    if mode == "scheduled":
+        if now.time() < time(9, 0):
+            print("Before 09:00 JST. Skip notification.")
+            return
+
+    if check_notified_today:
+        if os.environ["LAST_NOTIFIED_DATE"] == today:
+            print("Already notified today. Skip notification.")
+            return
 
     contests = get_all_contests()
-    contest = get_next_contest(contests, now, force_next_contest)
+
+    now = datetime.now(JST)
+
+    if check_notified_today and now.date().isoformat() != today:
+        print("JST date changed. Skip notification.")
+        return
+
+    force_next_contest = (
+        mode == "test"
+        and os.environ.get("FORCE_NEXT_CONTEST") == "true"
+    )
+
+    contest = get_next_contest(
+        contests,
+        now,
+        force_next_contest,
+    )
 
     if contest is None:
         print("No contest to notify.")
@@ -294,6 +333,10 @@ def main() -> None:
     )
 
     send_slack_notification(contest)
+
+    if check_notified_today:
+        set_last_notified_date(today)
+        print(f"Recorded notification date: {today}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,271 @@
+import os
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
+from urllib.error import URLError
+
+import pytest
+
+import scripts.check_contests as cc
+from scripts.check_contests import JST
+
+
+TODAY = "2026-09-10"
+YESTERDAY = "2026-09-09"
+
+
+@pytest.fixture
+def main_case(monkeypatch, make_contest):
+    class Clock:
+        current = datetime(2026, 9, 10, 10, 0, tzinfo=JST)
+
+        @classmethod
+        def now(cls, tz):
+            assert tz == JST
+            return cls.current
+
+    monkeypatch.setattr(cc, "datetime", Clock)
+
+    monkeypatch.setenv("NOTIFICATION_MODE", "test")
+    monkeypatch.setenv("CHECK_NOTIFIED_TODAY", "false")
+    monkeypatch.setenv("FORCE_NEXT_CONTEST", "false")
+    monkeypatch.setenv("LAST_NOTIFIED_DATE", YESTERDAY)
+    monkeypatch.setenv("NOTIFIED_DATE_VARIABLE", "LAST_NOTIFIED_DATE_TEST")
+
+    contest = make_contest(
+        "ABC",
+        datetime(2026, 9, 10, 21, 0, tzinfo=JST),
+    )
+
+    sent = []
+    saved = []
+
+    monkeypatch.setattr(cc, "get_all_contests", lambda: [contest])
+    monkeypatch.setattr(cc, "send_slack_notification", sent.append)
+
+    def record_date(value):
+        saved.append(
+            (os.environ["NOTIFIED_DATE_VARIABLE"], value)
+        )
+
+    monkeypatch.setattr(cc, "set_last_notified_date", record_date)
+
+    return SimpleNamespace(
+        clock=Clock,
+        contest=contest,
+        sent=sent,
+        saved=saved,
+    )
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "should_send"),
+    [
+        (8, 59, False),
+        (9, 0, True),
+    ],
+)
+def test_scheduled_time_limit(
+    monkeypatch,
+    main_case,
+    hour,
+    minute,
+    should_send,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "scheduled")
+    main_case.clock.current = datetime(
+        2026, 9, 10, hour, minute, tzinfo=JST
+    )
+
+    cc.main()
+
+    assert main_case.sent == (
+        [main_case.contest] if should_send else []
+    )
+    assert main_case.saved == (
+        [("LAST_NOTIFIED_DATE_TEST", TODAY)] if should_send else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "check_notified_today"),
+    [
+        ("scheduled", "false"),
+        ("test", "true"),
+    ],
+)
+def test_main_skips_when_already_notified(
+    monkeypatch,
+    main_case,
+    mode,
+    check_notified_today,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", mode)
+    monkeypatch.setenv("CHECK_NOTIFIED_TODAY", check_notified_today)
+    monkeypatch.setenv("LAST_NOTIFIED_DATE", TODAY)
+
+    cc.main()
+
+    assert main_case.sent == []
+    assert main_case.saved == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "check_notified_today", "variable_name", "should_save"),
+    [
+        ("scheduled", "false", "LAST_NOTIFIED_DATE_PROD", True),
+        ("test", "true", "LAST_NOTIFIED_DATE_TEST", True),
+        ("test", "false", "LAST_NOTIFIED_DATE_TEST", False),
+    ],
+)
+def test_main_sends_and_records_date(
+    monkeypatch,
+    main_case,
+    mode,
+    check_notified_today,
+    variable_name,
+    should_save,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", mode)
+    monkeypatch.setenv("CHECK_NOTIFIED_TODAY", check_notified_today)
+    monkeypatch.setenv("NOTIFIED_DATE_VARIABLE", variable_name)
+
+    cc.main()
+
+    assert main_case.sent == [main_case.contest]
+    assert main_case.saved == (
+        [(variable_name, TODAY)] if should_save else []
+    )
+
+
+def test_test_mode_can_send_before_9(monkeypatch, main_case):
+    main_case.clock.current = datetime(
+        2026, 9, 10, 7, 0, tzinfo=JST
+    )
+
+    cc.main()
+
+    assert main_case.sent == [main_case.contest]
+    assert main_case.saved == []
+
+
+def test_force_next_contest_selects_future_contest(
+    monkeypatch,
+    main_case,
+    make_contest,
+):
+    tomorrow = make_contest(
+        "ARC",
+        datetime(2026, 9, 11, 21, 0, tzinfo=JST),
+    )
+
+    monkeypatch.setenv("FORCE_NEXT_CONTEST", "true")
+    monkeypatch.setattr(cc, "get_all_contests", lambda: [tomorrow])
+
+    cc.main()
+
+    assert main_case.sent == [tomorrow]
+    assert main_case.saved == []
+
+
+def test_main_does_not_record_when_no_contest(
+    monkeypatch,
+    main_case,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "scheduled")
+    monkeypatch.setattr(cc, "get_all_contests", lambda: [])
+
+    cc.main()
+
+    assert main_case.sent == []
+    assert main_case.saved == []
+
+
+def test_main_does_not_record_when_send_fails(
+    monkeypatch,
+    main_case,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "scheduled")
+
+    def fail(contest):
+        raise URLError("network error")
+
+    monkeypatch.setattr(cc, "send_slack_notification", fail)
+
+    with pytest.raises(URLError):
+        cc.main()
+
+    assert main_case.saved == []
+
+
+def test_main_skips_when_date_changes(
+    monkeypatch,
+    main_case,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "scheduled")
+
+    def get_contests():
+        main_case.clock.current = datetime(
+            2026, 9, 11, 0, 0, tzinfo=JST
+        )
+        return [main_case.contest]
+
+    monkeypatch.setattr(cc, "get_all_contests", get_contests)
+
+    cc.main()
+
+    assert main_case.sent == []
+    assert main_case.saved == []
+
+
+def test_main_rejects_unknown_mode(monkeypatch, main_case):
+    monkeypatch.setenv("NOTIFICATION_MODE", "unknown")
+
+    with pytest.raises(ValueError, match="Unknown notification mode"):
+        cc.main()
+
+    assert main_case.sent == []
+    assert main_case.saved == []
+
+
+@pytest.mark.parametrize(
+    "variable_name",
+    [
+        "LAST_NOTIFIED_DATE_PROD",
+        "LAST_NOTIFIED_DATE_TEST",
+    ],
+)
+def test_set_last_notified_date(
+    monkeypatch,
+    variable_name,
+):
+    monkeypatch.setenv("NOTIFIED_DATE_VARIABLE", variable_name)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/notifier")
+
+    run = Mock()
+    monkeypatch.setattr(cc.subprocess, "run", run)
+
+    cc.set_last_notified_date(TODAY)
+
+    run.assert_called_once_with(
+        [
+            "gh", "variable", "set",
+            variable_name,
+            "--repo", "example/notifier",
+            "--body", TODAY,
+        ],
+        check=True,
+        timeout=20,
+    )
+
+
+def test_test_mode_ignores_notified_date_when_check_disabled(
+    monkeypatch,
+    main_case,
+):
+    monkeypatch.setenv("LAST_NOTIFIED_DATE", TODAY)
+
+    cc.main()
+
+    assert main_case.sent == [main_case.contest]
+    assert main_case.saved == []

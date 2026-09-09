@@ -3,28 +3,8 @@ from datetime import datetime
 from scripts.check_contests import JST, get_next_contest
 
 
-def test_morning_selects_contest_before_13(make_contest):
+def test_morning_selects_contest_at_13(make_contest):
     now = datetime(2026, 9, 6, 9, 0, tzinfo=JST)
-    contest = make_contest(
-        "ABC",
-        datetime(2026, 9, 6, 12, 30, tzinfo=JST),
-    )
-
-    assert get_next_contest([contest], now, False) == contest
-
-
-def test_morning_does_not_select_contest_at_13(make_contest):
-    now = datetime(2026, 9, 6, 9, 0, tzinfo=JST)
-    contest = make_contest(
-        "ABC",
-        datetime(2026, 9, 6, 13, 0, tzinfo=JST),
-    )
-
-    assert get_next_contest([contest], now, False) is None
-
-
-def test_noon_selects_contest_at_13(make_contest):
-    now = datetime(2026, 9, 6, 12, 0, tzinfo=JST)
     contest = make_contest(
         "ABC",
         datetime(2026, 9, 6, 13, 0, tzinfo=JST),

@@ -2,11 +2,14 @@ name: Check AtCoder Contests
 
 on:
   schedule:
-    # 09:30 JST = 00:30 UTC
-    - cron: "30 0 * * *"
+    # 07:00 JST = 前日22:00 UTC
+    - cron: "0 22 * * *"
 
-    # 12:30 JST = 03:30 UTC
-    - cron: "30 3 * * *"
+    # 08:00 JST = 前日23:00 UTC
+    - cron: "0 23 * * *"
+
+    # 09:00 JST = 当日00:00 UTC
+    - cron: "0 0 * * *"
 
   workflow_dispatch:
     inputs:
@@ -16,11 +19,22 @@ on:
         default: true
         type: boolean
 
+      check_notified_today:
+        description: "今日の通知済み判定を有効にする"
+        required: true
+        default: false
+        type: boolean
+
 permissions:
   contents: read
 
 jobs:
   check-contests:
+    concurrency:
+      group: atcoder-daily-notification
+      cancel-in-progress: false
+      queue: max
+
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -43,7 +57,11 @@ jobs:
         if: github.event_name == 'schedule'
         env:
           SLACK_WORKFLOW_WEBHOOK_URL: ${{ secrets.SLACK_WORKFLOW_WEBHOOK_URL }}
-          SLACK_CHANNEL_ID: ${{ vars.SLACK_TEST_CHANNEL_ID }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_PROD_CHANNEL_ID }}
+          NOTIFICATION_MODE: scheduled
+          GH_TOKEN: ${{ secrets.GH_VARIABLES_TOKEN }}
+          LAST_NOTIFIED_DATE: ${{ vars.LAST_NOTIFIED_DATE_PROD }}
+          NOTIFIED_DATE_VARIABLE: LAST_NOTIFIED_DATE_PROD
         run: python scripts/check_contests.py
 
       - name: Send test Slack notification
@@ -51,6 +69,10 @@ jobs:
         env:
           SLACK_WORKFLOW_WEBHOOK_URL: ${{ secrets.SLACK_WORKFLOW_WEBHOOK_URL }}
           SLACK_CHANNEL_ID: ${{ vars.SLACK_TEST_CHANNEL_ID }}
-          # SLACK_CHANNEL_ID: ${{ vars.SLACK_PROD_CHANNEL_ID }}
+          NOTIFICATION_MODE: test
+          GH_TOKEN: ${{ secrets.GH_VARIABLES_TOKEN }}
+          NOTIFIED_DATE_VARIABLE: LAST_NOTIFIED_DATE_TEST
+          LAST_NOTIFIED_DATE: ${{ vars.LAST_NOTIFIED_DATE_TEST }}
+          CHECK_NOTIFIED_TODAY: ${{ inputs.check_notified_today }}
           FORCE_NEXT_CONTEST: ${{ inputs.force_next_contest }}
         run: python scripts/check_contests.py

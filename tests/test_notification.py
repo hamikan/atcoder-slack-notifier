@@ -91,48 +91,6 @@ def test_send_slack_notification_propagates_network_error(
         send_slack_notification(contest)
 
 
-def test_main_sends_selected_contest(
-    monkeypatch,
-    make_contest,
-):
-    contest = make_contest(
-        "ABC",
-        datetime(2026, 9, 6, 21, 0, tzinfo=JST),
-    )
-
-    contests = [contest]
-
-    monkeypatch.setenv("FORCE_NEXT_CONTEST", "true")
-    monkeypatch.setattr(cc, "get_all_contests", lambda: contests)
-
-    def fake_get_next_contest(
-        received,
-        now,
-        force_next_contest,
-    ):
-        assert received == contests
-        assert force_next_contest is True
-        return contest
-
-    monkeypatch.setattr(
-        cc,
-        "get_next_contest",
-        fake_get_next_contest,
-    )
-
-    sent = []
-
-    monkeypatch.setattr(
-        cc,
-        "send_slack_notification",
-        sent.append,
-    )
-
-    cc.main()
-
-    assert sent == [contest]
-
-
 def test_send_slack_notification_for_arc_minus_minus(
     monkeypatch,
     fake_response,
@@ -173,38 +131,3 @@ def test_send_slack_notification_for_arc_minus_minus(
     assert payload["contest_type"] == "ARC--"
     assert payload["contest_id"] == "ARC--229"
     assert payload["rated_range"] == "800 〜 2399"
-
-
-def test_main_does_not_send_when_no_contest(
-    monkeypatch,
-    capsys,
-):
-    monkeypatch.delenv("FORCE_NEXT_CONTEST", raising=False)
-    monkeypatch.setattr(cc, "get_all_contests", lambda: [])
-
-    def fake_get_next_contest(
-        contests,
-        now,
-        force_next_contest,
-    ):
-        assert force_next_contest is False
-        return None
-
-    monkeypatch.setattr(
-        cc,
-        "get_next_contest",
-        fake_get_next_contest,
-    )
-
-    def fail_if_called(contest):
-        pytest.fail("Slack notification should not be sent")
-
-    monkeypatch.setattr(
-        cc,
-        "send_slack_notification",
-        fail_if_called,
-    )
-
-    cc.main()
-
-    assert "No contest to notify." in capsys.readouterr().out
