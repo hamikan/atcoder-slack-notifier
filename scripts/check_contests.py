@@ -282,14 +282,17 @@ def set_last_notified_date(value: str) -> None:
 def main() -> None:
     mode = os.environ["NOTIFICATION_MODE"]
 
-    if mode not in {"scheduled", "test"}:
+    # scheduled: 定期実行で本番に送る
+    # manual: 手動実行で本番に送る（09:00 前でも送るが、重複防止は有効）
+    # test: 手動実行でテストチャンネルに送る
+    if mode not in {"scheduled", "manual", "test"}:
         raise ValueError(f"Unknown notification mode: {mode}")
 
     now = datetime.now(JST)
     today = now.date().isoformat()
 
     check_notified_today = (
-        mode == "scheduled"
+        mode in {"scheduled", "manual"}
         or os.environ.get("CHECK_NOTIFIED_TODAY", "false").lower() == "true"
     )
 

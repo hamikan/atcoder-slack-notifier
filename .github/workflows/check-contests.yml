@@ -13,14 +13,23 @@ on:
 
   workflow_dispatch:
     inputs:
+      target:
+        description: "送信先（production は本番チャンネルに告知）"
+        required: true
+        default: test
+        type: choice
+        options:
+          - test
+          - production
+
       force_next_contest:
-        description: "次のコンテストを強制的に選ぶ"
+        description: "【test のみ】次のコンテストを強制的に選ぶ"
         required: true
         default: true
         type: boolean
 
       check_notified_today:
-        description: "今日の通知済み判定を有効にする"
+        description: "【test のみ】今日の通知済み判定を有効にする"
         required: true
         default: false
         type: boolean
@@ -64,8 +73,19 @@ jobs:
           NOTIFIED_DATE_VARIABLE: LAST_NOTIFIED_DATE_PROD
         run: python scripts/check_contests.py
 
+      - name: Send production Slack notification manually
+        if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
+        env:
+          SLACK_WORKFLOW_WEBHOOK_URL: ${{ secrets.SLACK_WORKFLOW_WEBHOOK_URL }}
+          SLACK_CHANNEL_ID: ${{ vars.SLACK_PROD_CHANNEL_ID }}
+          NOTIFICATION_MODE: manual
+          GH_TOKEN: ${{ secrets.GH_VARIABLES_TOKEN }}
+          LAST_NOTIFIED_DATE: ${{ vars.LAST_NOTIFIED_DATE_PROD }}
+          NOTIFIED_DATE_VARIABLE: LAST_NOTIFIED_DATE_PROD
+        run: python scripts/check_contests.py
+
       - name: Send test Slack notification
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.target == 'test'
         env:
           SLACK_WORKFLOW_WEBHOOK_URL: ${{ secrets.SLACK_WORKFLOW_WEBHOOK_URL }}
           SLACK_CHANNEL_ID: ${{ vars.SLACK_TEST_CHANNEL_ID }}

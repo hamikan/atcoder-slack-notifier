@@ -91,6 +91,7 @@ def test_scheduled_time_limit(
     ("mode", "check_notified_today"),
     [
         ("scheduled", "false"),
+        ("manual", "false"),
         ("test", "true"),
     ],
 )
@@ -114,6 +115,7 @@ def test_main_skips_when_already_notified(
     ("mode", "check_notified_today", "variable_name", "should_save"),
     [
         ("scheduled", "false", "LAST_NOTIFIED_DATE_PROD", True),
+        ("manual", "false", "LAST_NOTIFIED_DATE_PROD", True),
         ("test", "true", "LAST_NOTIFIED_DATE_TEST", True),
         ("test", "false", "LAST_NOTIFIED_DATE_TEST", False),
     ],
@@ -146,6 +148,39 @@ def test_test_mode_can_send_before_9(monkeypatch, main_case):
     cc.main()
 
     assert main_case.sent == [main_case.contest]
+    assert main_case.saved == []
+
+
+def test_manual_mode_can_send_before_9(monkeypatch, main_case):
+    monkeypatch.setenv("NOTIFICATION_MODE", "manual")
+    monkeypatch.setenv("NOTIFIED_DATE_VARIABLE", "LAST_NOTIFIED_DATE_PROD")
+    main_case.clock.current = datetime(
+        2026, 9, 10, 7, 0, tzinfo=JST
+    )
+
+    cc.main()
+
+    assert main_case.sent == [main_case.contest]
+    assert main_case.saved == [("LAST_NOTIFIED_DATE_PROD", TODAY)]
+
+
+def test_manual_mode_ignores_force_next_contest(
+    monkeypatch,
+    main_case,
+    make_contest,
+):
+    tomorrow = make_contest(
+        "ARC",
+        datetime(2026, 9, 11, 21, 0, tzinfo=JST),
+    )
+
+    monkeypatch.setenv("NOTIFICATION_MODE", "manual")
+    monkeypatch.setenv("FORCE_NEXT_CONTEST", "true")
+    monkeypatch.setattr(cc, "get_all_contests", lambda: [tomorrow])
+
+    cc.main()
+
+    assert main_case.sent == []
     assert main_case.saved == []
 
 
