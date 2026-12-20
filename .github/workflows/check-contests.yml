@@ -34,6 +34,12 @@ on:
         default: false
         type: boolean
 
+      force_schedule_change:
+        description: "【test のみ】次のコンテストで日時変更のお知らせも送る"
+        required: true
+        default: false
+        type: boolean
+
 permissions:
   contents: read
 
@@ -71,6 +77,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_VARIABLES_TOKEN }}
           LAST_NOTIFIED_DATE: ${{ vars.LAST_NOTIFIED_DATE_PROD }}
           NOTIFIED_DATE_VARIABLE: LAST_NOTIFIED_DATE_PROD
+          SLACK_SCHEDULE_CHANGE_WEBHOOK_URL: ${{ secrets.SLACK_SCHEDULE_CHANGE_WEBHOOK_URL }}
+          SCHEDULE_CHANGE_NOTIFIED: ${{ vars.SCHEDULE_CHANGE_NOTIFIED_PROD }}
+          SCHEDULE_CHANGE_VARIABLE: SCHEDULE_CHANGE_NOTIFIED_PROD
         run: python scripts/check_contests.py
 
       - name: Send production Slack notification manually
@@ -82,6 +91,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_VARIABLES_TOKEN }}
           LAST_NOTIFIED_DATE: ${{ vars.LAST_NOTIFIED_DATE_PROD }}
           NOTIFIED_DATE_VARIABLE: LAST_NOTIFIED_DATE_PROD
+          SLACK_SCHEDULE_CHANGE_WEBHOOK_URL: ${{ secrets.SLACK_SCHEDULE_CHANGE_WEBHOOK_URL }}
+          SCHEDULE_CHANGE_NOTIFIED: ${{ vars.SCHEDULE_CHANGE_NOTIFIED_PROD }}
+          SCHEDULE_CHANGE_VARIABLE: SCHEDULE_CHANGE_NOTIFIED_PROD
         run: python scripts/check_contests.py
 
       - name: Send test Slack notification
@@ -95,4 +107,8 @@ jobs:
           LAST_NOTIFIED_DATE: ${{ vars.LAST_NOTIFIED_DATE_TEST }}
           CHECK_NOTIFIED_TODAY: ${{ inputs.check_notified_today }}
           FORCE_NEXT_CONTEST: ${{ inputs.force_next_contest }}
+          SLACK_SCHEDULE_CHANGE_WEBHOOK_URL: ${{ secrets.SLACK_SCHEDULE_CHANGE_WEBHOOK_URL }}
+          SCHEDULE_CHANGE_NOTIFIED: ${{ vars.SCHEDULE_CHANGE_NOTIFIED_TEST }}
+          SCHEDULE_CHANGE_VARIABLE: SCHEDULE_CHANGE_NOTIFIED_TEST
+          FORCE_SCHEDULE_CHANGE: ${{ inputs.force_schedule_change }}
         run: python scripts/check_contests.py

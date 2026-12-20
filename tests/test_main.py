@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime
 from types import SimpleNamespace
@@ -31,6 +32,13 @@ def main_case(monkeypatch, make_contest):
     monkeypatch.setenv("FORCE_NEXT_CONTEST", "false")
     monkeypatch.setenv("LAST_NOTIFIED_DATE", YESTERDAY)
     monkeypatch.setenv("NOTIFIED_DATE_VARIABLE", "LAST_NOTIFIED_DATE_TEST")
+    monkeypatch.delenv("SLACK_SCHEDULE_CHANGE_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("FORCE_SCHEDULE_CHANGE", raising=False)
+    monkeypatch.delenv("SCHEDULE_CHANGE_NOTIFIED", raising=False)
+    monkeypatch.setenv(
+        "SCHEDULE_CHANGE_VARIABLE",
+        "SCHEDULE_CHANGE_NOTIFIED_TEST",
+    )
 
     contest = make_contest(
         "ABC",
@@ -50,11 +58,33 @@ def main_case(monkeypatch, make_contest):
 
     monkeypatch.setattr(cc, "set_last_notified_date", record_date)
 
+    schedule_sent = []
+    schedule_saved = []
+
+    monkeypatch.setattr(
+        cc,
+        "send_schedule_change_notification",
+        schedule_sent.append,
+    )
+
+    def record_schedule_changes(keys):
+        schedule_saved.append(
+            (os.environ["SCHEDULE_CHANGE_VARIABLE"], sorted(keys))
+        )
+
+    monkeypatch.setattr(
+        cc,
+        "set_notified_schedule_changes",
+        record_schedule_changes,
+    )
+
     return SimpleNamespace(
         clock=Clock,
         contest=contest,
         sent=sent,
         saved=saved,
+        schedule_sent=schedule_sent,
+        schedule_saved=schedule_saved,
     )
 
 
@@ -304,3 +334,227 @@ def test_test_mode_ignores_notified_date_when_check_disabled(
 
     assert main_case.sent == [main_case.contest]
     assert main_case.saved == []
+
+# --- 日時変更のお知らせ ---
+# 2026-09-10 は木曜。ABC は土曜 21:00 が普段の日時。
+
+UNUSUAL_KEY = "abc999@2026-09-13T21:00"
+
+
+@pytest.fixture
+def schedule_case(monkeypatch, main_case, make_contest):
+    unusual = make_contest(
+        "ABC",
+        datetime(2026, 9, 13, 21, 0, tzinfo=JST),
+    )
+    usual = make_contest(
+        "ABC",
+        datetime(2026, 9, 12, 21, 0, tzinfo=JST),
+    )
+
+    monkeypatch.setenv("NOTIFICATION_MODE", "scheduled")
+    monkeypatch.setenv(
+        "SCHEDULE_CHANGE_VARIABLE",
+        "SCHEDULE_CHANGE_NOTIFIED_PROD",
+    )
+    monkeypatch.setenv(
+        "SLACK_SCHEDULE_CHANGE_WEBHOOK_URL",
+        "https://example.com/schedule-change",
+    )
+    monkeypatch.setattr(
+        cc,
+        "get_all_contests",
+        lambda: [main_case.contest, unusual, usual],
+    )
+
+    main_case.unusual = unusual
+    main_case.usual = usual
+
+    return main_case
+
+
+@pytest.mark.parametrize("mode", ["scheduled", "manual"])
+def test_schedule_change_is_sent_and_recorded(
+    monkeypatch,
+    schedule_case,
+    mode,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", mode)
+
+    cc.main()
+
+    assert schedule_case.sent == [schedule_case.contest]
+    assert schedule_case.schedule_sent == [schedule_case.unusual]
+    assert schedule_case.schedule_saved == [
+        ("SCHEDULE_CHANGE_NOTIFIED_PROD", [UNUSUAL_KEY]),
+    ]
+
+
+def test_schedule_change_is_not_sent_twice(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.setenv(
+        "SCHEDULE_CHANGE_NOTIFIED",
+        json.dumps([UNUSUAL_KEY]),
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == []
+    assert schedule_case.schedule_saved == []
+
+
+def test_schedule_change_is_sent_again_when_time_changes(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.setenv(
+        "SCHEDULE_CHANGE_NOTIFIED",
+        json.dumps(["abc999@2026-09-13T20:00"]),
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == [schedule_case.unusual]
+    assert schedule_case.schedule_saved == [
+        ("SCHEDULE_CHANGE_NOTIFIED_PROD", [UNUSUAL_KEY]),
+    ]
+
+
+def test_schedule_change_record_drops_finished_contests(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.setenv(
+        "SCHEDULE_CHANGE_NOTIFIED",
+        json.dumps(["abc111@2026-09-01T21:00", UNUSUAL_KEY]),
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == []
+    assert schedule_case.schedule_saved == [
+        ("SCHEDULE_CHANGE_NOTIFIED_PROD", [UNUSUAL_KEY]),
+    ]
+
+
+def test_schedule_change_runs_even_when_today_is_already_notified(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.setenv("LAST_NOTIFIED_DATE", TODAY)
+
+    cc.main()
+
+    assert schedule_case.sent == []
+    assert schedule_case.schedule_sent == [schedule_case.unusual]
+
+
+def test_schedule_change_is_skipped_before_9(
+    monkeypatch,
+    schedule_case,
+):
+    schedule_case.clock.current = datetime(
+        2026, 9, 10, 8, 59, tzinfo=JST
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == []
+    assert schedule_case.schedule_saved == []
+
+
+def test_schedule_change_is_skipped_without_webhook(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.delenv("SLACK_SCHEDULE_CHANGE_WEBHOOK_URL")
+
+    cc.main()
+
+    assert schedule_case.sent == [schedule_case.contest]
+    assert schedule_case.schedule_sent == []
+    assert schedule_case.schedule_saved == []
+
+
+def test_schedule_change_is_not_recorded_when_send_fails(
+    monkeypatch,
+    schedule_case,
+):
+    def fail(contest):
+        raise URLError("network error")
+
+    monkeypatch.setattr(cc, "send_schedule_change_notification", fail)
+
+    with pytest.raises(URLError):
+        cc.main()
+
+    assert schedule_case.schedule_saved == []
+
+
+@pytest.mark.parametrize(
+    ("check_notified_today", "should_save"),
+    [
+        ("false", False),
+        ("true", True),
+    ],
+)
+def test_test_mode_schedule_change_record(
+    monkeypatch,
+    schedule_case,
+    check_notified_today,
+    should_save,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "test")
+    monkeypatch.setenv("CHECK_NOTIFIED_TODAY", check_notified_today)
+    monkeypatch.setenv(
+        "SCHEDULE_CHANGE_VARIABLE",
+        "SCHEDULE_CHANGE_NOTIFIED_TEST",
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == [schedule_case.unusual]
+    assert schedule_case.schedule_saved == (
+        [("SCHEDULE_CHANGE_NOTIFIED_TEST", [UNUSUAL_KEY])]
+        if should_save
+        else []
+    )
+
+
+def test_test_mode_can_force_schedule_change(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "test")
+    monkeypatch.setenv("CHECK_NOTIFIED_TODAY", "true")
+    monkeypatch.setenv("FORCE_SCHEDULE_CHANGE", "true")
+    monkeypatch.setattr(
+        cc,
+        "get_all_contests",
+        lambda: [schedule_case.usual],
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == [schedule_case.usual]
+    assert schedule_case.schedule_saved == []
+
+
+def test_manual_mode_ignores_force_schedule_change(
+    monkeypatch,
+    schedule_case,
+):
+    monkeypatch.setenv("NOTIFICATION_MODE", "manual")
+    monkeypatch.setenv("FORCE_SCHEDULE_CHANGE", "true")
+    monkeypatch.setattr(
+        cc,
+        "get_all_contests",
+        lambda: [schedule_case.usual],
+    )
+
+    cc.main()
+
+    assert schedule_case.schedule_sent == []
+    assert schedule_case.schedule_saved == []

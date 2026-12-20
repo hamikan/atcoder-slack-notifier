@@ -39,6 +39,9 @@ RATED_RANGES = {
 
 WEEKDAYS = "月火水木金土日"
 
+# 開催日の何日前から「日時変更のお知らせ」を送るか
+SCHEDULE_CHANGE_NOTICE_DAYS = 7
+
 
 @dataclass(frozen=True)
 class Contest:
@@ -211,14 +214,74 @@ def get_scores(contest_url: str) -> list[int] | None:
     return scores or None
 
 
-def get_schedule_notice(contest_type: str, start: datetime) -> str:
+def is_unusual_schedule(contest_type: str, start: datetime) -> bool:
     is_normal_weekday = start.weekday() == NORMAL_WEEKDAYS[contest_type]
     is_normal_time = start.hour == 21 and start.minute == 0
 
-    if is_normal_weekday and is_normal_time:
+    return not (is_normal_weekday and is_normal_time)
+
+
+def get_schedule_notice(contest_type: str, start: datetime) -> str:
+    if not is_unusual_schedule(contest_type, start):
         return ""
 
     return "普段と開催日時が異なるので気をつけてください。"
+
+
+def get_usual_schedule(contest_type: str) -> str:
+    weekday = WEEKDAYS[NORMAL_WEEKDAYS[contest_type]]
+    return f"{weekday}曜 21:00"
+
+
+def get_schedule_change_contests(
+    contests: list[Contest],
+    now: datetime,
+    force_schedule_change: bool,
+) -> list[Contest]:
+    if force_schedule_change:
+        contest = get_next_contest(contests, now, True)
+        return [] if contest is None else [contest]
+
+    candidates = [
+        contest
+        for contest in contests
+        if 1 <= (contest.start.date() - now.date()).days
+        <= SCHEDULE_CHANGE_NOTICE_DAYS
+        and is_unusual_schedule(contest.contest_type, contest.start)
+    ]
+
+    return sorted(
+        candidates,
+        key=lambda contest: (
+            contest.start,
+            contest.contest_type != "ABC",
+        ),
+    )
+
+
+def get_schedule_change_key(contest: Contest) -> str:
+    # 開始日時を含めるので、日時がもう一度変わったら別のお知らせとして扱う
+    contest_id = contest.url.rstrip("/").split("/")[-1].lower()
+    return f"{contest_id}@{contest.start.strftime('%Y-%m-%dT%H:%M')}"
+
+
+def get_notified_schedule_changes() -> set[str]:
+    value = os.environ.get("SCHEDULE_CHANGE_NOTIFIED", "").strip()
+
+    if not value:
+        return set()
+
+    try:
+        keys = json.loads(value)
+    except json.JSONDecodeError:
+        print("SCHEDULE_CHANGE_NOTIFIED is not valid JSON. Treat as empty.")
+        return set()
+
+    if not isinstance(keys, list):
+        print("SCHEDULE_CHANGE_NOTIFIED is not a list. Treat as empty.")
+        return set()
+
+    return {key for key in keys if isinstance(key, str)}
 
 
 def format_scores(scores: list[int] | None) -> str:
@@ -255,6 +318,32 @@ def send_slack_notification(contest: Contest) -> None:
         "time_notice": get_schedule_notice(contest.contest_type, contest.start),
     }
 
+    post_to_slack(webhook_url, payload)
+
+
+def send_schedule_change_notification(contest: Contest) -> None:
+    webhook_url = os.environ["SLACK_SCHEDULE_CHANGE_WEBHOOK_URL"]
+
+    contest_number = get_contest_number(contest.url)
+    duration = int((contest.end - contest.start).total_seconds() // 60)
+
+    payload = {
+        "channel_id": os.environ["SLACK_CHANNEL_ID"],
+        "contest_type": contest.contest_type,
+        "contest_id": f"{contest.contest_type}{contest_number}",
+        "contest_name": contest.name,
+        "contest_date": format_date(contest.start),
+        "start_time": contest.start.strftime("%H:%M"),
+        "end_time": contest.end.strftime("%H:%M"),
+        "duration": f"{duration}分",
+        "usual_schedule": get_usual_schedule(contest.contest_type),
+        "contest_url": contest.url,
+    }
+
+    post_to_slack(webhook_url, payload)
+
+
+def post_to_slack(webhook_url: str, payload: dict[str, str]) -> None:
     request = Request(
         webhook_url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -266,11 +355,11 @@ def send_slack_notification(contest: Contest) -> None:
         print(response.read().decode())
 
 
-def set_last_notified_date(value: str) -> None:
+def set_repository_variable(name: str, value: str) -> None:
     subprocess.run(
         [
             "gh", "variable", "set",
-            os.environ["NOTIFIED_DATE_VARIABLE"],
+            name,
             "--repo", os.environ["GITHUB_REPOSITORY"],
             "--body", value,
         ],
@@ -279,34 +368,27 @@ def set_last_notified_date(value: str) -> None:
     )
 
 
-def main() -> None:
-    mode = os.environ["NOTIFICATION_MODE"]
+def set_last_notified_date(value: str) -> None:
+    set_repository_variable(os.environ["NOTIFIED_DATE_VARIABLE"], value)
 
-    # scheduled: 定期実行で本番に送る
-    # manual: 手動実行で本番に送る（09:00 前でも送るが、重複防止は有効）
-    # test: 手動実行でテストチャンネルに送る
-    if mode not in {"scheduled", "manual", "test"}:
-        raise ValueError(f"Unknown notification mode: {mode}")
 
-    now = datetime.now(JST)
-    today = now.date().isoformat()
-
-    check_notified_today = (
-        mode in {"scheduled", "manual"}
-        or os.environ.get("CHECK_NOTIFIED_TODAY", "false").lower() == "true"
+def set_notified_schedule_changes(keys: set[str]) -> None:
+    set_repository_variable(
+        os.environ["SCHEDULE_CHANGE_VARIABLE"],
+        json.dumps(sorted(keys)),
     )
 
-    if mode == "scheduled":
-        if now.time() < time(9, 0):
-            print("Before 09:00 JST. Skip notification.")
-            return
 
+def notify_today_contest(
+    contests: list[Contest],
+    mode: str,
+    today: str,
+    check_notified_today: bool,
+) -> None:
     if check_notified_today:
         if os.environ["LAST_NOTIFIED_DATE"] == today:
             print("Already notified today. Skip notification.")
             return
-
-    contests = get_all_contests()
 
     now = datetime.now(JST)
 
@@ -340,6 +422,91 @@ def main() -> None:
     if check_notified_today:
         set_last_notified_date(today)
         print(f"Recorded notification date: {today}")
+
+
+def notify_schedule_changes(contests: list[Contest], mode: str) -> None:
+    if not os.environ.get("SLACK_SCHEDULE_CHANGE_WEBHOOK_URL"):
+        print(
+            "SLACK_SCHEDULE_CHANGE_WEBHOOK_URL is not set. "
+            "Skip schedule change notification."
+        )
+        return
+
+    now = datetime.now(JST)
+
+    force_schedule_change = (
+        mode == "test"
+        and os.environ.get("FORCE_SCHEDULE_CHANGE") == "true"
+    )
+
+    # 本番は常に、テストは CHECK_NOTIFIED_TODAY のときだけ送信済みの記録を使う
+    # （強制送信のときは記録を読み書きしない）
+    use_record = not force_schedule_change and (
+        mode in {"scheduled", "manual"}
+        or os.environ.get("CHECK_NOTIFIED_TODAY", "false").lower() == "true"
+    )
+
+    targets = get_schedule_change_contests(
+        contests,
+        now,
+        force_schedule_change,
+    )
+    notified = get_notified_schedule_changes() if use_record else set()
+
+    # お知らせの期間を過ぎたコンテストの記録は消す
+    record = notified & {get_schedule_change_key(contest) for contest in targets}
+    saved = False
+
+    for contest in targets:
+        key = get_schedule_change_key(contest)
+
+        if key in record:
+            print(f"Schedule change already notified: {key}")
+            continue
+
+        print(
+            f"Notify schedule change: "
+            f"{contest.contest_type} "
+            f"{contest.name}"
+        )
+
+        send_schedule_change_notification(contest)
+        record.add(key)
+
+        if use_record:
+            set_notified_schedule_changes(record)
+            saved = True
+
+    if use_record and not saved and record != notified:
+        set_notified_schedule_changes(record)
+
+
+def main() -> None:
+    mode = os.environ["NOTIFICATION_MODE"]
+
+    # scheduled: 定期実行で本番に送る
+    # manual: 手動実行で本番に送る（09:00 前でも送るが、重複防止は有効）
+    # test: 手動実行でテストチャンネルに送る
+    if mode not in {"scheduled", "manual", "test"}:
+        raise ValueError(f"Unknown notification mode: {mode}")
+
+    now = datetime.now(JST)
+    today = now.date().isoformat()
+
+    check_notified_today = (
+        mode in {"scheduled", "manual"}
+        or os.environ.get("CHECK_NOTIFIED_TODAY", "false").lower() == "true"
+    )
+
+    if mode == "scheduled":
+        if now.time() < time(9, 0):
+            print("Before 09:00 JST. Skip notification.")
+            return
+
+    contests = get_all_contests()
+
+    notify_today_contest(contests, mode, today, check_notified_today)
+    notify_schedule_changes(contests, mode)
 
 
 if __name__ == "__main__":
